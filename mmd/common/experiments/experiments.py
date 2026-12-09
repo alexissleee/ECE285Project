@@ -64,6 +64,12 @@ class MultiAgentPlanningExperimentConfig:
     num_trials_per_combination = 1
     # Whether to render animation or not.
     render_animation = False
+    # Failure-informed extensions (None -> MMDParams defaults). Copied to every single-trial config.
+    use_failure_guidance = False
+    failure_guidance_kwargs = None
+    pp_max_replans = None
+    pp_use_constraints = None
+    failure_data_dir = None
 
     def get_single_trial_configs_from_experiment_config(self):
         single_trial_configs = []
@@ -90,6 +96,11 @@ class MultiAgentPlanningExperimentConfig:
                     single_trial_config.instance_name = self.instance_name
                     single_trial_config.runtime_limit = self.runtime_limit
                     single_trial_config.render_animation = self.render_animation
+                    single_trial_config.use_failure_guidance = self.use_failure_guidance
+                    single_trial_config.failure_guidance_kwargs = self.failure_guidance_kwargs
+                    single_trial_config.pp_max_replans = self.pp_max_replans
+                    single_trial_config.pp_use_constraints = self.pp_use_constraints
+                    single_trial_config.failure_data_dir = self.failure_data_dir
                     single_trial_config.start_state_pos_l, single_trial_config.goal_state_pos_l, \
                         single_trial_config.global_model_ids, single_trial_config.agent_skeleton_l = \
                         start_state_pos_l_l[trial_number], goal_state_pos_l_l[trial_number], \
@@ -144,6 +155,16 @@ class MultiAgentPlanningSingleTrialConfig:
     global_model_ids = []
     # The model coord skeleton for each agent.
     agent_skeleton_l = []
+    # Failure-informed extensions (None -> MMDParams defaults).
+    seed = None  # Low-level planner seed.
+    use_failure_guidance = False
+    failure_guidance_kwargs = None  # Overrides for scale / adaptive / alpha / form / t_min.
+    pp_max_replans = None
+    pp_use_constraints = None
+    constraint_weight_scale = None  # Multiplies weight_grad_cost_constraints (lambda_c). <1 weakens PP's spheres.
+    pp_continue_on_failure = False  # Evaluation only: keep planning all robots after a dead end (still a failure).
+    pp_guide_replans_only = False  # Failure guidance only on PP re-plans (first attempt is plain MMD).
+    failure_data_dir = None  # If set (PP only), record candidate batches + higher-priority paths here.
 
     def save(self, results_dir: str):
         # Save the config.
@@ -196,6 +217,8 @@ class MultiAgentPlanningSingleTrialResult:
     path_length_per_agent = 0.0
     # Path smoothness.
     mean_path_acceleration_per_agent = 0.0
+    # PrioritizedPlanning diagnostics (candidate collision rates, replans, failure-guidance lambdas).
+    pp_stats = {}
     # Path Start and Goal.
     start_state_pos_l = []
     goal_state_pos_l = []

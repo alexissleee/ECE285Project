@@ -54,12 +54,18 @@ from torch_robotics.tasks.tasks_ensemble import PlanningTaskEnsemble
 from mmd.planners.single_agent.common import PlannerOutput
 from mmd.planners.single_agent.single_agent_planner_base import SingleAgentPlanner
 from mmd.models.diffusion_models.diffusion_ensemble import DiffusionsEnsemble
+from mmd.models.diffusion_models.failure_guidance import FailureGuidedDiffusion, load_failure_diffusion_model, \
+    FAILURE_MODEL_SUFFIX, FAILURE_ARGS_NAME
 
 from mmd.common.experiences import PathExperience, PathBatchExperience
 from mmd.common.constraints import MultiPointConstraint
 from mmd.common.pretty_print import *
 
 TRAINED_MODELS_DIR = '../../data_trained_models/'
+
+# model_id -> {'dataset', 'model', 'failure_model'}. Loading the dataset takes several seconds and every robot (plus
+# the reference planner) builds its own MPDEnsemble, so share the read-only pieces.
+_DATASET_MODEL_CACHE = {}
 
 
 class MPDEnsemble(SingleAgentPlanner):
@@ -92,9 +98,14 @@ class MPDEnsemble(SingleAgentPlanner):
                  n_samples: int,
                  n_local_inference_noising_steps: int,
                  n_local_inference_denoising_steps: int,
+                 use_failure_guidance: bool = False,
+                 failure_guidance_kwargs: dict = None,
                  **kwargs
                  ):
         super().__init__()
+        self.model_ids = list(model_ids)
+        # PrioritizedPlanning passes `higher_priority_paths` only to planners that declare support for it.
+        self.accepts_higher_priority_paths = True
         # The constraints are stored here. This is a list of ConstraintCost.
         self.constraints = []
         self.weight_grad_cost_constraints = weight_grad_cost_constraints
@@ -132,15 +143,18 @@ class MPDEnsemble(SingleAgentPlanner):
             model_dirs.append(model_dir)
             args.append(load_params_from_yaml(os.path.join(model_dir, 'args.yaml')))
 
-            ## Load dataset with env, robot, task ##
-            train_subset, train_dataloader, val_subset, val_dataloader = get_dataset(
-                dataset_class='TrajectoryDataset',
-                use_extra_objects=True,
-                obstacle_cutoff_margin=0.01,
-                **args[-1],
-                tensor_args=tensor_args
-            )
-            dataset = train_subset.dataset
+            ## Load dataset with env, robot, task (cached across planner instances; it is read-only) ##
+            cache_key = (model_id, str(device))
+            if cache_key not in _DATASET_MODEL_CACHE:
+                train_subset, train_dataloader, val_subset, val_dataloader = get_dataset(
+                    dataset_class='TrajectoryDataset',
+                    use_extra_objects=True,
+                    obstacle_cutoff_margin=0.01,
+                    **args[-1],
+                    tensor_args=tensor_args
+                )
+                _DATASET_MODEL_CACHE[cache_key] = {'dataset': train_subset.dataset}
+            dataset = _DATASET_MODEL_CACHE[cache_key]['dataset']
             datasets.append(dataset)
             n_support_points = dataset.n_support_points
             robot = dataset.robot
@@ -152,36 +166,53 @@ class MPDEnsemble(SingleAgentPlanner):
             # set robot's dt
             robot.dt = dt
 
-            # Load prior model
-            diffusion_configs = dict(
-                variance_schedule=args[-1]['variance_schedule'],
-                n_diffusion_steps=args[-1]['n_diffusion_steps'],
-                predict_epsilon=args[-1]['predict_epsilon'],
-            )
-            unet_configs = dict(
-                state_dim=dataset.state_dim,
-                n_support_points=dataset.n_support_points,
-                unet_input_dim=args[-1]['unet_input_dim'],
-                dim_mults=UNET_DIM_MULTS[args[-1]['unet_dim_mults_option']]
-            )
-            diffusion_model = get_model(
-                model_class=args[-1]['diffusion_model_class'],
-                model=TemporalUnet(**unet_configs),
-                tensor_args=tensor_args,
-                **diffusion_configs,
-                **unet_configs
-            )
-            diffusion_model.load_state_dict(
-                torch.load(os.path.join(model_dir, 'checkpoints',
-                                        'ema_model_current_state_dict.pth' if args[-1][
-                                            'use_ema'] else 'model_current_state_dict.pth'),
-                           map_location=tensor_args['device'])
-            )
-            diffusion_model.eval()
-            model = diffusion_model
-            freeze_torch_model_params(model)
-            model = torch.compile(model)
-            model.warmup(horizon=n_support_points, device=device)
+            # Load prior model (cached across planner instances; parameters are frozen).
+            if 'model' not in _DATASET_MODEL_CACHE[cache_key]:
+                diffusion_configs = dict(
+                    variance_schedule=args[-1]['variance_schedule'],
+                    n_diffusion_steps=args[-1]['n_diffusion_steps'],
+                    predict_epsilon=args[-1]['predict_epsilon'],
+                )
+                unet_configs = dict(
+                    state_dim=dataset.state_dim,
+                    n_support_points=dataset.n_support_points,
+                    unet_input_dim=args[-1]['unet_input_dim'],
+                    dim_mults=UNET_DIM_MULTS[args[-1]['unet_dim_mults_option']]
+                )
+                diffusion_model = get_model(
+                    model_class=args[-1]['diffusion_model_class'],
+                    model=TemporalUnet(**unet_configs),
+                    tensor_args=tensor_args,
+                    **diffusion_configs,
+                    **unet_configs
+                )
+                diffusion_model.load_state_dict(
+                    torch.load(os.path.join(model_dir, 'checkpoints',
+                                            'ema_model_current_state_dict.pth' if args[-1][
+                                                'use_ema'] else 'model_current_state_dict.pth'),
+                               map_location=tensor_args['device'])
+                )
+                diffusion_model.eval()
+                model = diffusion_model
+                freeze_torch_model_params(model)
+                model = torch.compile(model)
+                model.warmup(horizon=n_support_points, device=device)
+                _DATASET_MODEL_CACHE[cache_key]['model'] = model
+            model = _DATASET_MODEL_CACHE[cache_key]['model']
+
+            # Failure-informed guidance: wrap the success model with its failure counterpart.
+            if use_failure_guidance:
+                fg_kwargs = dict(failure_guidance_kwargs or {})
+                suffix = fg_kwargs.pop('failure_model_suffix', FAILURE_MODEL_SUFFIX)
+                failure_dir = os.path.join(TRAINED_MODELS_DIR, model_id + suffix)
+                if not os.path.exists(os.path.join(failure_dir, FAILURE_ARGS_NAME)):
+                    raise FileNotFoundError(f'use_failure_guidance=True but no failure model at {failure_dir}. '
+                                            f'Train one with scripts/failure/train_failure_model.py.')
+                fm_key = 'failure_model' + suffix
+                if fm_key not in _DATASET_MODEL_CACHE[cache_key]:
+                    _DATASET_MODEL_CACHE[cache_key][fm_key] = load_failure_diffusion_model(
+                        failure_dir, args[-1], dataset.state_dim, n_support_points, tensor_args)
+                model = FailureGuidedDiffusion(model, _DATASET_MODEL_CACHE[cache_key][fm_key], **fg_kwargs)
 
             self.models[j] = model
             tasks[j] = task
@@ -332,8 +363,28 @@ class MPDEnsemble(SingleAgentPlanner):
         # Cache of previous call data.
         self.recent_call_data = PlannerOutput()
 
+    def set_failure_context(self, higher_priority_paths: torch.Tensor = None):
+        """
+        higher_priority_paths: [N, T, D] unnormalized, global frame, time-aligned with this robot's trajectory
+        (T = n_tiles * horizon). Sliced per tile, moved to the tile frame and normalized like the success data.
+        """
+        for m, model in self.models.items():
+            if not isinstance(model, FailureGuidedDiffusion):
+                continue
+            if higher_priority_paths is None or higher_priority_paths.shape[0] == 0:
+                model.set_interaction_context(None)
+                continue
+            hp = higher_priority_paths[:, m * self.n_support_points:(m + 1) * self.n_support_points].clone()
+            hp[..., :2] -= self.transforms[m]
+            hp_normalized = self.datasets[m].normalizer.normalize(hp, self.datasets[m].field_key_traj)
+            model.set_interaction_context(hp_normalized)
+
+    def get_failure_guidance_stats(self):
+        return {m: list(model.stats) for m, model in self.models.items() if isinstance(model, FailureGuidedDiffusion)}
+
     def __call__(self, start_state_pos, goal_state_pos, constraints_l=None, experience: PathBatchExperience = None,
                  *args,
+                 higher_priority_paths: torch.Tensor = None,
                  **kwargs):
         """
         Call the model with the given parameters.
@@ -370,6 +421,8 @@ class MPDEnsemble(SingleAgentPlanner):
                         tensor_args=self.tensor_args
                     )
                 )
+        # Failure-informed guidance context (no-op if the models are not wrapped).
+        self.set_failure_context(higher_priority_paths)
         # Carry out inference with the constraints. If there is no experience, inference from scratch.
         with TimerCUDA() as timer_inference:
             if experience is None:
@@ -379,6 +432,8 @@ class MPDEnsemble(SingleAgentPlanner):
             else:
                 trajs_normalized_iters_dict, _, _ = self.run_constrained_local_inference(cost_constraints_l, experience)
         t_total = timer_inference.elapsed
+        failure_guidance_stats = self.get_failure_guidance_stats()
+        self.set_failure_context(None)
 
         results_ensemble = {}
         for model_index in self.models.keys():
@@ -421,6 +476,7 @@ class MPDEnsemble(SingleAgentPlanner):
             self.recent_call_data.variance_waypoint_trajs_final_free = None
         self.recent_call_data.t_total = results_ensemble['t_total']
         self.recent_call_data.constraints_l = constraints_l
+        self.recent_call_data.failure_guidance_stats = failure_guidance_stats
 
         # Smooth the trajectories in trajs_final.
         if self.recent_call_data.trajs_final is not None:

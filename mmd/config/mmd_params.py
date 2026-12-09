@@ -52,6 +52,17 @@ class MMDParams:
     vertex_constraint_radius = robot_planar_disk_radius * 2.4
     low_level_choose_path_from_batch_strategy = 'least_collisions'  # 'least_collisions' or 'least_cost'.
 
+    # Failure-informed guidance (defaults reproduce baseline MMD-PP exactly).
+    use_failure_guidance = False
+    failure_guidance_scale = 1.0  # Fixed lambda_k.
+    failure_guidance_adaptive = False  # If True: lambda_k = alpha * (1 - cos(eps_s, eps_f)).
+    failure_guidance_alpha = 1.0
+    failure_guidance_form = 'cfg'  # 'cfg': eps_s + lambda (eps_s - eps_f). 'report': eps_s - lambda eps_f.
+    failure_guidance_t_min = 0  # Only guide at diffusion steps t >= t_min.
+    # Prioritized planning extensions.
+    pp_max_replans = 0  # Extra low-level calls per robot if its best candidate still conflicts. 0 = baseline.
+    pp_use_constraints = True  # False: no sphere-constraint cost guidance (isolates the generative model).
+
     # Evaluation.
     runtime_limit = 60  # 1 minute.
     data_adherence_linear_deviation_fraction = 0.1  # Points closer to start-goal line than fraction * length adhere.

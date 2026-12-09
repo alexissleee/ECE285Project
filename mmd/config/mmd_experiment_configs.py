@@ -31,6 +31,7 @@ from mmd.config.mmd_params import MMDParams as params
 from mmd.common.multi_agent_utils import *
 from torch_robotics.environments import *
 from torch_robotics.environments.env_highways_2d import EnvHighways2D
+from torch_robotics.environments.env_empty_nowait_2d import EnvEmptyNoWait2D
 
 
 def get_planning_problem(planning_problem_class_name: str,
@@ -71,6 +72,51 @@ class EnvEmpty2DRobotPlanarDiskRandom(MMDPlanningProblemConfig):
                                                                                tensor_args=params.tensor_args,
                                                                                margin=0.15)
         global_model_ids = [['EnvEmpty2D-RobotPlanarDisk']]
+        agent_skeleton_l = [[[0, 0]]] * num_agents
+        return start_state_pos_l, goal_state_pos_l, global_model_ids, agent_skeleton_l
+
+
+class EnvEmptyNoWait2DRobotPlanarDiskCircle(MMDPlanningProblemConfig):
+    def __init__(self):
+        self.name = "EnvEmptyNoWait2D_RobotPlanarDisk_Circle"
+
+    def get_planning_problem(self, num_agents):
+        start_state_pos_l, goal_state_pos_l = get_start_goal_pos_circle(num_agents, radius=0.8)
+        global_model_ids = [['EnvEmptyNoWait2D-RobotPlanarDisk']]
+        agent_skeleton_l = [[[0, 0]]] * num_agents
+        return start_state_pos_l, goal_state_pos_l, global_model_ids, agent_skeleton_l
+
+
+class EnvEmptyNoWait2DRobotPlanarDiskRandom(MMDPlanningProblemConfig):
+    def __init__(self):
+        self.name = "EnvEmptyNoWait2D_RobotPlanarDisk_Random"
+
+    def get_planning_problem(self, num_agents):
+        start_state_pos_l, goal_state_pos_l = get_start_goal_pos_random_in_env(num_agents=num_agents,
+                                                                               env_class=EnvEmptyNoWait2D,
+                                                                               tensor_args=params.tensor_args,
+                                                                               margin=0.15)
+        global_model_ids = [['EnvEmptyNoWait2D-RobotPlanarDisk']]
+        agent_skeleton_l = [[[0, 0]]] * num_agents
+        return start_state_pos_l, goal_state_pos_l, global_model_ids, agent_skeleton_l
+
+
+class EnvEmptyNoWait2DRobotPlanarDiskRandomCircle(MMDPlanningProblemConfig):
+    """Antipodal swaps on a circle with random rotation, radius and priority order. Dense center crossings."""
+    def __init__(self):
+        self.name = "EnvEmptyNoWait2D_RobotPlanarDisk_RandomCircle"
+
+    def get_planning_problem(self, num_agents):
+        radius = float(torch.empty(1).uniform_(0.6, 0.85))
+        rot = float(torch.rand(1)) * 2 * np.pi
+        perm = torch.randperm(num_agents).tolist()
+        start_state_pos_l, goal_state_pos_l = [], []
+        for k in perm:
+            a = rot + 2 * np.pi * k / num_agents
+            start_state_pos_l.append(torch.tensor([radius * np.cos(a), radius * np.sin(a)], **params.tensor_args))
+            goal_state_pos_l.append(torch.tensor([radius * np.cos(a + np.pi), radius * np.sin(a + np.pi)],
+                                                 **params.tensor_args))
+        global_model_ids = [['EnvEmptyNoWait2D-RobotPlanarDisk']]
         agent_skeleton_l = [[[0, 0]]] * num_agents
         return start_state_pos_l, goal_state_pos_l, global_model_ids, agent_skeleton_l
 

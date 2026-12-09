@@ -44,3 +44,5 @@ class PlannerOutput:
         self.t_total = None
         # The constraints set used for this call.
         self.constraints_l = None
+        # Failure-informed guidance diagnostics: {model_index: [{'t', 'lambda_mean', 'cos_mean'}, ...]}.
+        self.failure_guidance_stats = {}

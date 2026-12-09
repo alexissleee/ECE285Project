@@ -69,6 +69,7 @@ from mmd.config.mmd_params import MMDParams as params
 from mmd.common.experiments import MultiAgentPlanningSingleTrialConfig, MultiAgentPlanningSingleTrialResult, \
     get_result_dir_from_trial_config, TrialSuccessStatus
 from torch_robotics.environments import *
+from mmd.common.failure_data import FailureRecorder
 
 allow_ops_in_compiled_graph()
 
@@ -98,13 +99,14 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
         'n_diffusion_steps_without_noise': params.n_diffusion_steps_without_noise,
         'weight_grad_cost_collision': params.weight_grad_cost_collision,
         'weight_grad_cost_smoothness': params.weight_grad_cost_smoothness,
-        'weight_grad_cost_constraints': params.weight_grad_cost_constraints,
+        'weight_grad_cost_constraints': params.weight_grad_cost_constraints *
+                                        (getattr(test_config, 'constraint_weight_scale', None) or 1.0),
         'weight_grad_cost_soft_constraints': params.weight_grad_cost_soft_constraints,
         'factor_num_interpolated_points_for_collision': params.factor_num_interpolated_points_for_collision,
         'trajectory_duration': params.trajectory_duration,
         'device': params.device,
         'debug': params.debug,
-        'seed': params.seed,
+        'seed': params.seed if getattr(test_config, 'seed', None) is None else test_config.seed,
         'results_dir': params.results_dir,
         'trained_models_dir': TRAINED_MODELS_DIR,
     }
@@ -115,6 +117,32 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
         'runtime_limit': test_config.runtime_limit,
         'conflict_type_to_constraint_types': {PointConflict: {MultiPointConstraint}},
     }
+
+    # ============================
+    # Failure-informed extensions.
+    # ============================
+    use_failure_guidance = getattr(test_config, 'use_failure_guidance', False)
+    failure_guidance_kwargs = {
+        'scale': params.failure_guidance_scale,
+        'adaptive': params.failure_guidance_adaptive,
+        'alpha': params.failure_guidance_alpha,
+        'form': params.failure_guidance_form,
+        't_min': params.failure_guidance_t_min,
+    }
+    failure_guidance_kwargs.update(getattr(test_config, 'failure_guidance_kwargs', None) or {})
+    failure_recorder = None
+    if test_config.multi_agent_planner_class == "PP":
+        high_level_planner_model_args['max_replans'] = getattr(test_config, 'pp_max_replans', None)
+        high_level_planner_model_args['use_constraints'] = getattr(test_config, 'pp_use_constraints', None)
+        high_level_planner_model_args['continue_on_failure'] = getattr(test_config, 'pp_continue_on_failure', False)
+        high_level_planner_model_args['guide_replans_only'] = getattr(test_config, 'pp_guide_replans_only', False)
+        if getattr(test_config, 'failure_data_dir', None) is not None:
+            failure_recorder = FailureRecorder(test_config.failure_data_dir, meta={
+                'instance_name': test_config.instance_name,
+                'num_agents': test_config.num_agents,
+                'constraint_weight_scale': getattr(test_config, 'constraint_weight_scale', None) or 1.0,
+            })
+            high_level_planner_model_args['failure_recorder'] = failure_recorder
 
     # ============================
     # Create a results directory.
@@ -230,6 +258,9 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
         low_level_planner_model_args_i['goal_state_pos'] = goal_l[i]
         low_level_planner_model_args_i['model_ids'] = agent_model_ids_l[i]
         low_level_planner_model_args_i['transforms'] = agent_model_transforms_l[i]
+        # Only the per-agent planners (not the reference planner) use failure guidance.
+        low_level_planner_model_args_i['use_failure_guidance'] = use_failure_guidance
+        low_level_planner_model_args_i['failure_guidance_kwargs'] = failure_guidance_kwargs
         if test_config.single_agent_planner_class == "MPD":
             # Set the model_id to the first one.
             low_level_planner_model_args_i['model_id'] = agent_model_ids_l[i][0]
@@ -281,6 +312,12 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
     single_trial_result.num_collisions_in_solution = num_collisions_in_solution
     # Planning time.
     single_trial_result.planning_time = planning_time
+    # PP diagnostics and recorded failure data.
+    single_trial_result.pp_stats = getattr(planner, 'stats', {})
+    if failure_recorder is not None:
+        saved = failure_recorder.save(f'{test_config.time_str}_{test_config.instance_name}'
+                                      f'_n{num_agents}_trial{test_config.trial_number}')
+        print(CYAN, 'Saved failure data to:', saved, RESET)
 
     # Number of agent pairs in collision.
     if len(paths_l) > 0 and trial_success_status:
@@ -352,7 +389,8 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
     # ============================
     # Render.
     # ============================
-    if trial_success_status and len(paths_l) > 0:
+    # Failed trials are rendered too when an animation is requested (to see the collisions).
+    if len(paths_l) > 0 and (trial_success_status or test_config.render_animation):
         planner.render_paths(paths_l,
                              output_fpath=os.path.join(results_dir, f'{exp_name}.gif'),
                              animation_duration=0,
@@ -364,6 +402,7 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
                                  output_fpath=os.path.join(results_dir, f'{exp_name}.gif'),
                                  plot_trajs=True,
                                  animation_duration=10)
+    return single_trial_result
 
 
 if __name__ == '__main__':
