@@ -41,7 +41,7 @@ from mmd.common.pretty_print import *
 from mmd.common import densify_trajs, smooth_trajs, is_multi_agent_start_goal_states_valid, global_pad_paths
 from mmd.config import MMDParams as params
 from mmd.planners.multi_agent.cbs import SearchState  # Holding multi-agent paths and constraints information.
-from mmd.common.failure_data import FailureRecorder, candidate_hp_collisions
+from mmd.common.failure_data import FailureRecorder, candidate_hp_collisions, straight_line_paths
 
 
 class PrioritizedPlanning:
@@ -59,6 +59,9 @@ class PrioritizedPlanning:
                  use_constraints: bool = None,
                  continue_on_failure: bool = False,
                  guide_replans_only: bool = False,
+                 failure_context: str = 'higher',
+                 replan_mode: str = 'fresh',
+                 refine_t: int = 10,
                  **kwargs):
 
         # Some parameters:
@@ -71,6 +74,19 @@ class PrioritizedPlanning:
         # FAIL_NO_SOLUTION). Only for evaluation, so every variant measures every robot. False = baseline MMD-PP.
         self.continue_on_failure = continue_on_failure
         self.guide_replans_only = guide_replans_only
+        # What the failure model is conditioned on. 'higher' (version 1): chosen paths of the robots already planned.
+        # 'lower_lines' (version 2, blocking failures): straight start->goal lines of the robots still to be planned.
+        assert failure_context in ('higher', 'lower_lines'), failure_context
+        self.failure_context = failure_context
+        # How re-plans sample. 'fresh': new batch from pure noise (baseline). 'refine': SDEdit-style refinement of the
+        # best near-miss so far: noise it to diffusion step refine_t and denoise again (MMD's local inference),
+        # with MMD's constraint guidance and, if enabled, failure guidance. Falls back to 'fresh' if there is no
+        # near-miss yet (no obstacle-free candidate) or the planner has several tiles.
+        # 'alternate': refine on odd re-plans (1, 3, ...), fresh on even ones (2, 4, ...), mixing local repair of the
+        # near-miss with the route diversity of fresh samples.
+        assert replan_mode in ('fresh', 'refine', 'alternate'), replan_mode
+        self.replan_mode = replan_mode
+        self.refine_t = refine_t
         self.stats = {}
         # Set the low level planners.
         self.low_level_planner_l = low_level_planner_l
@@ -179,10 +195,13 @@ class PrioritizedPlanning:
             hp_paths = self.get_higher_priority_paths(root, agent_id=i,
                                                       traj_len=self._agent_traj_len(planner_i))
             num_conflicts_before = len(self.get_conflicts(root)) if len(root.path_bl) > 0 else 0
+            fail_ctx = hp_paths if self.failure_context == 'higher' else \
+                self.get_lower_priority_lines(i, traj_len=self._agent_traj_len(planner_i))
 
             # best = (num_conflicts, planner_output, ix_in_batch). Attempt 0 is baseline MMD-PP; further attempts
             # are re-plans (fresh noise) taken only if the best candidate still conflicts with higher priorities.
             best = None
+            planner_output = None
             for attempt in range(self.max_replans + 1):
                 if attempt > 0:
                     self.stats['num_replans'] += 1
@@ -191,7 +210,13 @@ class PrioritizedPlanning:
                     # guide_replans_only: attempt 0 is plain MMD (no context -> no failure guidance); only re-plans
                     # (robot is stuck: no valid candidate or new conflicts) are failure-guided.
                     use_ctx = not (self.guide_replans_only and attempt == 0)
-                    call_kwargs['higher_priority_paths'] = hp_paths if use_ctx else None
+                    call_kwargs['higher_priority_paths'] = fail_ctx if use_ctx else None
+                do_refine = self.replan_mode == 'refine' or (self.replan_mode == 'alternate' and attempt % 2 == 1)
+                if attempt > 0 and do_refine:
+                    seed = self._refine_seed(planner_i, best, planner_output)
+                    if seed is not None:
+                        call_kwargs['experience'] = PathBatchExperience(seed)
+                        self.stats['num_refines'] = self.stats.get('num_refines', 0) + 1
                 planner_output = planner_i(self.start_state_pos_l[i], self.goal_state_pos_l[i], **call_kwargs)
                 self.stats['num_low_level_calls'] += 1
                 self._log_candidates(i, attempt, planner_i, planner_output, hp_paths)
@@ -290,6 +315,43 @@ class PrioritizedPlanning:
         if len(paths) == 0:
             return torch.zeros(0, traj_len, self.start_state_pos_l[agent_id].shape[-1] * 2, **self.tensor_args)
         return torch.stack(paths)
+
+    def _refine_seed(self, planner, best, last_output):
+        """Normalized [B, H, D] seed batch for local inference: B copies of the best near-miss (each gets its own
+        noise), or None to fall back to a fresh re-plan.
+        Near-miss = the obstacle-free candidate with the fewest conflicts (`best`); if no candidate was obstacle-free,
+        the candidate of the last batch with the fewest waypoints inside obstacles."""
+        if not hasattr(planner, 'datasets') or len(planner.models) != 1:
+            return None
+        if best is not None:
+            _, out, ix = best
+        elif last_output is not None:
+            out = last_output
+            trajs = out.trajs_iters[-1]  # [B, H, D]
+            # The ensemble task's collision check takes a flat list of states: [B*H, D] -> per-waypoint occupancy.
+            occ = planner.task.compute_collision(trajs.reshape(-1, trajs.shape[-1]))
+            ix = int(occ.reshape(trajs.shape[0], -1).float().sum(-1).argmin())
+            self.stats['num_refines_from_obstacle'] = self.stats.get('num_refines_from_obstacle', 0) + 1
+        else:
+            return None
+        path = out.trajs_iters[-1][ix].clone()  # [H, D] unsmoothed, global frame
+        path[..., :2] -= planner.transforms[0]
+        ds = planner.datasets[0]
+        seed = ds.normalizer.normalize(path, ds.field_key_traj)
+        # MMD noises the seed to step index n_noising and denoises indices n_denoising-1 .. 0; keep them consistent.
+        planner.n_local_inference_noising_steps = self.refine_t - 1
+        planner.n_local_inference_denoising_steps = self.refine_t
+        return seed[None].repeat(planner.num_samples, 1, 1)
+
+    def get_lower_priority_lines(self, agent_id: int, traj_len: int) -> torch.Tensor:
+        """Context for the blocking failure model: [K, traj_len, D] straight start->goal lines of agents after
+        agent_id (K = 0 for the last agent, which then gets no guidance)."""
+        D = self.start_state_pos_l[agent_id].shape[-1] * 2
+        later = range(agent_id + 1, self.num_agents)
+        if len(later) == 0:
+            return torch.zeros(0, traj_len, D, **self.tensor_args)
+        sg = torch.stack([torch.cat([self.start_state_pos_l[k][:2], self.goal_state_pos_l[k][:2]]) for k in later])
+        return straight_line_paths(sg.to(**self.tensor_args), traj_len, D)
 
     def _log_candidates(self, agent_id, attempt, planner, planner_output, hp_paths):
         """Per-call metrics on the raw candidate batch, plus optional failure recording."""

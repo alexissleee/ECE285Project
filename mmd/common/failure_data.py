@@ -196,3 +196,54 @@ class FailureTrajectoryDataset(Dataset):
             state = torch.cat([pos, torch.zeros_like(pos)], dim=-1) if x0.shape[-1] == 4 else pos
             conds[t] = ds.normalizer.normalize(state, ds.field_key_traj)
         return conds
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Version 2: blocking failures (a robot's path that leaves a LATER robot without a valid candidate).
+# ----------------------------------------------------------------------------------------------------------------------
+def straight_line_paths(starts_goals: torch.Tensor, traj_len: int, state_dim: int = 4) -> torch.Tensor:
+    """
+    The lower-priority robots' "intended" paths, used as the failure model's context in version 2: a straight line
+    from start to goal, sampled at traj_len time steps, zero velocity (only positions carry information).
+    starts_goals: [K, 4] (start_xy, goal_xy). Returns [K, traj_len, state_dim].
+    """
+    s, g = starts_goals[:, None, :2], starts_goals[:, None, 2:4]
+    a = torch.linspace(0, 1, traj_len, device=starts_goals.device, dtype=starts_goals.dtype)[None, :, None]
+    pos = s + a * (g - s)
+    if state_dim == 2:
+        return pos
+    return torch.cat([pos, torch.zeros_like(pos)], dim=-1)
+
+
+class BlockingTrajectoryDataset(FailureTrajectoryDataset):
+    """
+    Same interface as FailureTrajectoryDataset (collate / split_by_problem / hard conds), built from
+    data_blocking/<env>.pt (scripts/failure/build_blocking_dataset.py). One item per valid candidate; the context
+    ('tau_H' slot) holds straight-line paths of the robots still to be planned. By default only failures
+    (candidates that block a later robot) are kept; include_safe=True keeps both (for diagnostics).
+    """
+
+    def __init__(self, data_file: str, success_dataset, include_safe: bool = False, tensor_args=None):
+        self.success_dataset = success_dataset
+        self.tensor_args = tensor_args or params.tensor_args
+        self.horizon = success_dataset.n_support_points
+        data = torch.load(data_file, map_location='cpu', weights_only=False)
+        samples = [s for s in data['samples'] if include_safe or s['label']]
+        if len(samples) == 0:
+            raise ValueError(f'No samples in {data_file}')
+        dev = self.tensor_args['device']
+        norm = success_dataset.normalizer
+        key = success_dataset.field_key_traj
+        D = samples[0]['traj'].shape[-1]
+        self.trajs = norm.normalize(torch.stack([s['traj'] for s in samples]).to(dev), key).clamp(-1, 1)
+        # Lines are cached per (problem, agent): every candidate of one decision shares them.
+        lines = {}
+        self.tau_H = []
+        for s in samples:
+            g = s['group']
+            if g not in lines:
+                lines[g] = norm.normalize(straight_line_paths(s['remaining_sg'], self.horizon, D).to(dev), key)
+            self.tau_H.append(lines[g])
+        self.labels = torch.tensor([s['label'] for s in samples])
+        self.groups = torch.tensor([s['problem'] for s in samples])
+        self.n_records = len(lines)

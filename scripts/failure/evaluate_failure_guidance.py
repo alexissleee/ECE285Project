@@ -49,6 +49,10 @@ def main():
                    help='eps = eps_s + lambda * (eps_f(null) - eps_f(tau_H)). Needs a model trained with '
                         '--ctx_dropout; use with --failure_suffix -FailureCtr. Variants are named fic_*.')
     p.add_argument('--failure_suffix', default='-Failure', help='Failure model folder suffix.')
+    p.add_argument('--failure_context', default='higher', choices=['higher', 'lower_lines'],
+                   help="Failure-model context. 'higher' (version 1): paths of robots already planned. "
+                        "'lower_lines' (version 2, blocking model, e.g. --failure_suffix=-FailureBlock): straight "
+                        "start->goal lines of the robots still to be planned.")
     p.add_argument('--no_baseline', action='store_true',
                    help='Skip the baseline variant (e.g. if it was already run with the same --seed).')
     p.add_argument('--no_constraints', action='store_true',
@@ -57,6 +61,11 @@ def main():
     p.add_argument('--guide_replans_only', action='store_true',
                    help='Use failure guidance only on re-plans (needs --max_replans > 0). The first attempt is plain '
                         'MMD; the baseline variant re-plans with plain MMD too (same budget).')
+    p.add_argument('--replan_mode', default='fresh', choices=['fresh', 'refine', 'alternate'],
+                   help="Re-plans (needs --max_replans > 0): 'fresh' = new noise (MMD-PP); 'refine' = noise the best "
+                        "near-miss to --refine_t and denoise again (SDEdit); 'alternate' = refine on re-plans 1, 3, .. "
+                        "and fresh on 2, 4, ... Applies to every variant, baseline too.")
+    p.add_argument('--refine_t', type=int, default=10, help='Noise level for --replan_mode refine (of 25 steps).')
     p.add_argument('--stop_on_failure', action='store_true',
                    help='Stop a trial at the first robot with no obstacle-free candidate (original MMD-PP). By '
                         'default planning continues so every variant measures every robot; success/failure '
@@ -68,6 +77,8 @@ def main():
     args = p.parse_args()
     if args.guide_replans_only and args.max_replans == 0:
         p.error('--guide_replans_only needs --max_replans > 0')
+    if args.replan_mode != 'fresh' and args.max_replans == 0:
+        p.error('--replan_mode refine/alternate needs --max_replans > 0')
     check_models_available([args.instance], need_failure_model=bool(args.scales or args.alphas),
                            failure_suffix=args.failure_suffix)
 
@@ -94,6 +105,9 @@ def main():
                                             continue_on_failure=not args.stop_on_failure)
                     cfg.render_animation = args.render_animation
                     cfg.pp_guide_replans_only = args.guide_replans_only
+                    cfg.pp_failure_context = args.failure_context
+                    cfg.pp_replan_mode = args.replan_mode
+                    cfg.pp_refine_t = args.refine_t
                     r = run_multi_agent_trial(cfg)
                     st = r.pp_stats or {}
                     row.update({
@@ -105,6 +119,7 @@ def main():
                         'cand_valid_rate': st.get('cand_valid_rate'),
                         'cand_obstacle_free_rate': st.get('cand_obstacle_free_rate'),
                         'num_replans': st.get('num_replans'),
+                        'num_refines': st.get('num_refines', 0),
                         'replan_hp_collision_rate': st.get('replan_hp_collision_rate'),
                         'replan_valid_rate': st.get('replan_valid_rate'),
                         'robots_no_free_candidate': st.get('num_robots_no_free_candidate'),
@@ -123,7 +138,7 @@ def main():
     df = pd.DataFrame(rows)
     metrics = ['success', 'cand_hp_collision_rate', 'cand_valid_rate', 'robots_no_free_candidate',
                'num_collisions_in_solution',
-               'planning_time', 'num_replans', 'replan_hp_collision_rate', 'replan_valid_rate',
+               'planning_time', 'num_replans', 'num_refines', 'replan_hp_collision_rate', 'replan_valid_rate',
                'path_length_per_agent', 'mean_path_acceleration_per_agent',
                'fg_lambda_mean', 'fg_cos_mean']
     summary = df.groupby(['num_agents', 'variant'])[[m for m in metrics if m in df]].mean(numeric_only=True)

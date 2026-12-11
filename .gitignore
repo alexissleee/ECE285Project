@@ -1,5 +1,6 @@
 # Local results / snapshots (not committed)
 failure_mmd_results_v1/
+failure_mmd_results_v2/
 benchmarks/
 results_failure/
 scripts/failure/results/
@@ -8,6 +9,7 @@ scripts/generate_data/logs/
 
 # Data and trained models (large; regenerate or download separately)
 data_failures/
+data_blocking/
 data_trained_models/
 data_trajectories/
 *.tar.xz

@@ -164,6 +164,9 @@ class MultiAgentPlanningSingleTrialConfig:
     constraint_weight_scale = None  # Multiplies weight_grad_cost_constraints (lambda_c). <1 weakens PP's spheres.
     pp_continue_on_failure = False  # Evaluation only: keep planning all robots after a dead end (still a failure).
     pp_guide_replans_only = False  # Failure guidance only on PP re-plans (first attempt is plain MMD).
+    pp_failure_context = 'higher'  # Failure-model context: 'higher' (v1) or 'lower_lines' (v2, blocking).
+    pp_replan_mode = 'fresh'  # PP re-plans: 'fresh' (new noise), 'refine' (SDEdit of the best near-miss), or 'alternate'.
+    pp_refine_t = 10  # Diffusion step the near-miss is noised to when pp_replan_mode == 'refine'.
     failure_data_dir = None  # If set (PP only), record candidate batches + higher-priority paths here.
 
     def save(self, results_dir: str):

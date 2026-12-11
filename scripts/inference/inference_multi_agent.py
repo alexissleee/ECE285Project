@@ -136,6 +136,9 @@ def run_multi_agent_trial(test_config: MultiAgentPlanningSingleTrialConfig):
         high_level_planner_model_args['use_constraints'] = getattr(test_config, 'pp_use_constraints', None)
         high_level_planner_model_args['continue_on_failure'] = getattr(test_config, 'pp_continue_on_failure', False)
         high_level_planner_model_args['guide_replans_only'] = getattr(test_config, 'pp_guide_replans_only', False)
+        high_level_planner_model_args['failure_context'] = getattr(test_config, 'pp_failure_context', 'higher')
+        high_level_planner_model_args['replan_mode'] = getattr(test_config, 'pp_replan_mode', 'fresh')
+        high_level_planner_model_args['refine_t'] = getattr(test_config, 'pp_refine_t', 10)
         if getattr(test_config, 'failure_data_dir', None) is not None:
             failure_recorder = FailureRecorder(test_config.failure_data_dir, meta={
                 'instance_name': test_config.instance_name,

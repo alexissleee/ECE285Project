@@ -9,6 +9,11 @@ L_f = E_{(tau_0, tau_H) ~ D_f, eps, k} || eps - eps_theta_f(sqrt(abar_k) tau_0 +
 The U-Net is warm-started from the success model (same noise schedule, same normalization), and the interaction
 pathway is zero-initialized, so training learns only how failures differ from successes given tau_H.
 Output: data_trained_models/<model_id>-Failure/{failure_args.yaml, failure_model_ema_state_dict.pth}
+
+Version 2 (blocking failures; the success model is untouched, this trains a separate failure model):
+    python build_blocking_dataset.py      # once, CPU
+    python train_failure_model.py --model_id EnvHighways2D-RobotPlanarDisk --data blocking \\
+        --suffix=-FailureBlock --encoder rel --ctx_dropout 0.2 --steps 12000
 """
 import argparse
 import copy
@@ -19,7 +24,7 @@ import numpy as np
 import torch
 
 from _common import REPO_DIR, DEFAULT_MODEL_ID, seed_everything
-from mmd.common.failure_data import FailureTrajectoryDataset, collision_threshold
+from mmd.common.failure_data import FailureTrajectoryDataset, BlockingTrajectoryDataset, collision_threshold
 from mmd.models import TemporalUnet, UNET_DIM_MULTS
 from mmd.models.diffusion_models.failure_guidance import (build_failure_diffusion_model, init_failure_from_success,
                                                           save_failure_diffusion_model, FAILURE_MODEL_SUFFIX,
@@ -79,6 +84,11 @@ def main():
     p.add_argument('--ctx_dropout', type=float, default=0.0,
                    help='Fraction of samples trained with tau_H masked out, so the model also learns eps_f(null). '
                         'Needed for contrastive guidance (e.g. 0.2).')
+    p.add_argument('--data', default='collision', choices=['collision', 'blocking'],
+                   help="'collision' (version 1): candidates that collide with higher-priority robots, context = "
+                        "their paths. 'blocking' (version 2): candidates that would block a later robot "
+                        "(build_blocking_dataset.py), context = straight lines start->goal of the robots still to plan.")
+    p.add_argument('--blocking_file', default=None, help='Default: data_blocking/<env>.pt for --model_id.')
     p.add_argument('--steps', type=int, default=30000)
     p.add_argument('--batch_size', type=int, default=128)
     p.add_argument('--lr', type=float, default=1e-4)
@@ -102,11 +112,25 @@ def main():
     out_dir = args.out_dir or os.path.join(REPO_DIR, 'data_trained_models', args.model_id + args.suffix)
 
     success_args, dataset, success_model, success_sd = load_success(args.model_id, tensor_args)
-    ds = FailureTrajectoryDataset(data_dir, args.model_id, dataset, collision_dist=args.collision_dist,
-                                  tensor_args=tensor_args)
-    print(f'Failure samples: {len(ds)} from {ds.n_records} records')
-
-    train_idxs, val_idxs = ds.split_by_problem(args.val_frac, seed=args.seed)
+    full = None
+    if args.data == 'blocking':
+        data_dir = args.blocking_file or os.path.join(REPO_DIR, 'data_blocking', args.model_id.split('-')[0] + '.pt')
+        ds = BlockingTrajectoryDataset(data_dir, dataset, tensor_args=tensor_args)
+        # Safe + blocking candidates, only for the diagnostic below; split by the same problems.
+        full = BlockingTrajectoryDataset(data_dir, dataset, include_safe=True, tensor_args=tensor_args)
+        _, full_val = full.split_by_problem(args.val_frac, seed=args.seed)
+        val_problems = set(full.groups[full_val].tolist())
+        is_val = torch.tensor([int(g) in val_problems for g in ds.groups])
+        train_idxs = torch.nonzero(~is_val).flatten().tolist()
+        val_idxs = torch.nonzero(is_val).flatten().tolist()
+        full_val_block = [i for i in full_val if full.labels[i]]
+        full_val_safe = [i for i in full_val if not full.labels[i]]
+        print(f'Blocking samples: {len(ds)} of {len(full)} valid candidates ({ds.n_records} decisions)')
+    else:
+        ds = FailureTrajectoryDataset(data_dir, args.model_id, dataset, collision_dist=args.collision_dist,
+                                      tensor_args=tensor_args)
+        print(f'Failure samples: {len(ds)} from {ds.n_records} records')
+        train_idxs, val_idxs = ds.split_by_problem(args.val_frac, seed=args.seed)
     print(f'Train samples: {len(train_idxs)}  val samples: {len(val_idxs)} (split by planning problem)')
 
     model = build_failure_diffusion_model(success_args, dataset.state_dim, dataset.n_support_points,
@@ -123,6 +147,9 @@ def main():
 
     val_success = eval_loss(success_model, ds, val_idxs, 512, use_context=False)
     print(f'[val] success model on failure data: {val_success:.5f}')
+    if full is not None:
+        s_block = eval_loss(success_model, full, full_val_block, 512, use_context=False)
+        s_safe = eval_loss(success_model, full, full_val_safe, 512, use_context=False)
     history = []
     best_val = float('inf')
     startt = time.time()
@@ -154,6 +181,16 @@ def main():
                             'val_failure_model_no_ctx': v_noctx, 'val_success_model': val_success})
             print(f'step {step:6d} | train {loss.item():.5f} | val failure {v_ctx:.5f} '
                   f'(no ctx {v_noctx:.5f}) | success {val_success:.5f} | {time.time() - startt:.0f}s')
+            if full is not None:
+                # Does the failure model single out blocking paths? Improvement over the success model on held-out
+                # blocking candidates vs on held-out SAFE candidates. If both are equal, it only learned "what MMD
+                # samples look like" (version 1's problem); a larger gain on blocking = a distinctive failure signal.
+                f_block = eval_loss(ema, full, full_val_block, 512)
+                f_safe = eval_loss(ema, full, full_val_safe, 512)
+                history[-1].update({'val_block_success': s_block, 'val_block_failure': f_block,
+                                    'val_safe_success': s_safe, 'val_safe_failure': f_safe})
+                print(f'             gain over success model: blocking {s_block - f_block:+.5f} '
+                      f'| safe {s_safe - f_safe:+.5f} | difference {(s_block - f_block) - (s_safe - f_safe):+.5f}')
             failure_args = {
                 'model_id': args.model_id, 'ctx_emb_dim': args.ctx_emb_dim, 'encoder': args.encoder,
                 'steps': step, 'lr': args.lr,
@@ -161,6 +198,7 @@ def main():
                 'collision_dist': args.collision_dist if args.collision_dist is not None else collision_threshold(),
                 'n_train': len(train_idxs), 'n_val': len(val_idxs), 'data_dir': data_dir,
                 'init_from_success': not args.no_init_from_success, 'ctx_dropout': args.ctx_dropout,
+                'data': args.data,
                 'history': history,
             }
             if v_ctx < best_val:
