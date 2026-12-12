@@ -46,7 +46,7 @@ The collision is brief: at time step 14 of 64, two robots overlap near the top m
 Robot colors match the GIFs. With failure-guided refinement, the khaki robot (15) takes a path further up and the two never touch.
 
 <p align="center">
-  <img src="media/failure/highways18_collision_frame.png" width="90%" alt="Frame at time step 14: two robots overlap with fresh re-plans, no overlap with ours">
+  <img src="media/failure/highways18_collision_step14.png" width="90%" alt="Frame at time step 14: two robots overlap with fresh re-plans, no overlap with ours">
 </p>
 
 <p align="center">
