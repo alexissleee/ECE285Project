@@ -28,6 +28,9 @@ import torch
 class MMDParams:
     # Robot parameters.
     robot_planar_disk_radius = 0.05
+    # MPDEnsemble checks obstacles on the raw samples, then smooths them; the smoothed paths (which are used and
+    # returned) can cut into obstacles. True re-checks the smoothed paths. False = original MMD behavior.
+    check_obstacles_after_smoothing = False
     # Single-agent planning parameters.
     use_guide_on_extra_objects_only = False
     n_samples = 64  # Batch size. Number of trajectories generated together.

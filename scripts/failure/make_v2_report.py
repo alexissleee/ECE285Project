@@ -27,12 +27,13 @@ EVAL_DIR = os.path.join(REPO_DIR, 'results_failure')
 OUT = os.path.join(REPO_DIR, 'failure_mmd_results_v2')
 BASE_COLOR = '#9e9e9e'
 
-# Confirmation set: seed 3100, Highways, 15 and 18 robots, 200 problems each. Method chosen beforehand on the
-# development set (seed 2100, 12 and 15 robots).
+# Confirmation set: seed 3100, Highways, 15 and 18 robots, 100 problems each, scored with --strict_obstacles
+# (obstacles re-checked after MMD's post-sampling smoothing, for every method). Method chosen beforehand on the
+# development set (seed 2100, 12 and 15 robots; original scoring).
 CONFIRM = {
-    'MMD-PP (paper, no re-plans)': ('eval_2026-12-10-01-01-48', 'baseline'),
-    'MMD-PP + fresh re-plans': ('eval_2026-12-09-16-24-44', 'baseline'),
-    'Ours: failure-guided refinement': ('eval_2026-12-09-16-24-49', 'fic_adaptive_8'),
+    'MMD-PP (paper, no re-plans)': ('eval_2026-12-11-23-27-07', 'baseline'),
+    'MMD-PP + fresh re-plans': ('eval_2026-12-11-23-27-09', 'baseline'),
+    'Ours: failure-guided refinement': ('eval_2026-12-11-23-27-13', 'fic_adaptive_8'),
 }
 DEV = {
     'MMD-PP + fresh re-plans': ('eval_2026-12-08-23-41-51', 'baseline'),
@@ -106,7 +107,7 @@ def fig_success(dfs, ns):
     ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
     ax.set_ylim(0, 1.0)
     ax.set_ylabel('Success rate · 95% Wilson CI', color=TEXT_2)
-    ax.set_title('Planner success, Highways, 200 new problems per robot count', color=TEXT, fontsize=10,
+    ax.set_title('Planner success, Highways, 100 new problems per robot count', color=TEXT, fontsize=10,
                  loc='left')
     style(ax)
     ax.legend(frameon=False, fontsize=8, loc='upper right', labelcolor=TEXT)
@@ -148,7 +149,8 @@ def main():
     L = ['# Version 2: failure-guided refinement of re-plans', '',
          f'Confirmation set: Highways, seed 3100, {len(seeds)} problems '
          f'({", ".join(str(n) for n in ns)} robots), all methods on the same problems. Method fixed beforehand '
-         'on the development set below.', '',
+         'on the development set below. Strict scoring: obstacles and joint limits are re-checked after MMD\'s '
+         'trajectory smoothing (`--strict_obstacles`), for every method.', '',
          '## Success and planning time', '',
          '| Method | ' + ' | '.join(f'{n} robots' for n in ns) + ' | All | Mean time (s) |',
          '|---|' + '---|' * (len(ns) + 2)]

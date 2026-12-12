@@ -70,11 +70,16 @@ def main():
                    help='Stop a trial at the first robot with no obstacle-free candidate (original MMD-PP). By '
                         'default planning continues so every variant measures every robot; success/failure '
                         'outcomes are identical either way.')
+    p.add_argument('--strict_obstacles', action='store_true',
+                   help='Re-check obstacles on the smoothed trajectories MMD actually uses (original MMD checks only '
+                        'the raw samples, so returned paths can clip walls). Applies to every variant.')
     p.add_argument('--render_animation', action='store_true',
                    help='Save an animated GIF per trial (slow; use with few trials).')
     p.add_argument('--runtime_limit', type=float, default=180)
     p.add_argument('--seed', type=int, default=0, help='Keep disjoint from the collection seeds (default 1000+).')
     args = p.parse_args()
+    from mmd.config.mmd_params import MMDParams
+    MMDParams.check_obstacles_after_smoothing = args.strict_obstacles
     if args.guide_replans_only and args.max_replans == 0:
         p.error('--guide_replans_only needs --max_replans > 0')
     if args.replan_mode != 'fresh' and args.max_replans == 0:

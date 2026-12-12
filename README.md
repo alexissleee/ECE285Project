@@ -19,16 +19,21 @@ model and a modified re-planning step for MMD-PP. The original README is kept in
   to diffusion step 10 of 25 and denoise again, steered by the failure model), and re-plan 2 samples a fresh batch.
   A robot's first attempt is identical to MMD-PP.
 
-## Results (Highways map, 400 new problems, same problems for every method)
+## Results (Highways map, 200 new problems, same problems for every method)
 
 | Method | 15 robots | 18 robots | All |
 |---|---|---|---|
-| MMD-PP as published (no re-plans) | 58.5% | 32.5% | 45.5% |
-| MMD-PP + fresh re-plans (same extra budget) | 80.5% | 52.0% | 66.2% |
-| **Failure-guided refinement (ours)** | **84.0%** | **58.0%** | **71.0%** |
+| MMD-PP as published (no re-plans) | 50.0% | 30.0% | 40.0% |
+| MMD-PP + fresh re-plans (same extra budget) | 69.0% | 55.0% | 62.0% |
+| **Failure-guided refinement (ours)** | **79.0%** | **62.0%** | **70.5%** |
 
-Against the same-budget fresh re-plans: 38 problems won, 19 lost (exact sign test, p = 0.016); the gain grows with
-the number of robots. Re-plan candidates that are valid: 1.0% → 2.6%.
+Against the same-budget fresh re-plans: 25 problems won, 8 lost (exact sign test, p = 0.005). Re-plan candidates
+that are valid: 1.0% → 2.2%.
+
+**Strict obstacle check.** MMD checks obstacles on the raw diffusion samples but returns the trajectories after
+smoothing, and smoothing can push a robot into a wall. All results above use `--strict_obstacles`
+(`MMDParams.check_obstacles_after_smoothing`), which re-checks obstacles and joint limits after smoothing and
+drops violating candidates, for every method. It is off by default, so plain MMD behaves as in the original code.
 
 Example (Highways, 18 robots, same problem and sampling seed): the same-budget fresh re-plans end with robots
 colliding, while failure-guided refinement repairs the stuck robot's near-miss and solves the problem.
@@ -68,11 +73,11 @@ python collect_failure_data.py --num_trials 400
 python train_failure_model.py --model_id EnvHighways2D-RobotPlanarDisk --encoder rel --ctx_dropout 0.2 --suffix=-FailureRel --steps 12000
 # 3. Evaluate: published MMD-PP, MMD-PP + fresh re-plans, and ours, on the same problems.
 python evaluate_failure_guidance.py --instance EnvHighways2DRobotPlanarDiskRandom --num_agents 15 18 \
-    --num_trials 200 --seed 3100 --max_replans 0 --scales --alphas
+    --num_trials 100 --seed 3100 --strict_obstacles --max_replans 0 --scales --alphas
 python evaluate_failure_guidance.py --instance EnvHighways2DRobotPlanarDiskRandom --num_agents 15 18 \
-    --num_trials 200 --seed 3100 --max_replans 3 --replan_mode fresh --scales --alphas
+    --num_trials 100 --seed 3100 --strict_obstacles --max_replans 3 --replan_mode fresh --scales --alphas
 python evaluate_failure_guidance.py --instance EnvHighways2DRobotPlanarDiskRandom --num_agents 15 18 \
-    --num_trials 200 --seed 3100 --max_replans 3 --replan_mode alternate --refine_t 10 --guide_replans_only \
+    --num_trials 100 --seed 3100 --strict_obstacles --max_replans 3 --replan_mode alternate --refine_t 10 --guide_replans_only \
     --contrastive --failure_suffix=-FailureRel --scales --alphas 8 --no_baseline
 # 4. Tables and figures (set the run folders in RUNS / CONFIRM at the top of the script).
 python make_v2_report.py

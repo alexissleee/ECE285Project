@@ -481,8 +481,41 @@ class MPDEnsemble(SingleAgentPlanner):
         # Smooth the trajectories in trajs_final.
         if self.recent_call_data.trajs_final is not None:
             self.recent_call_data.trajs_final = smooth_trajs(self.recent_call_data.trajs_final)
+            if getattr(params, 'check_obstacles_after_smoothing', False):
+                self._recheck_obstacles_after_smoothing()
 
         return self.recent_call_data
+
+    def _recheck_obstacles_after_smoothing(self):
+        """The obstacle check above runs on the raw samples, but the planner uses and returns the smoothed ones, which
+        can cut corners into obstacles. Re-run the same check (interpolated waypoints, robot radius as margin, joint
+        limits) on the smoothed trajectories and drop the ones that now collide."""
+        out = self.recent_call_data
+        trajs = out.trajs_final  # [B, n_tiles * H, D], global frame
+        B, H = trajs.shape[0], self.n_support_points
+        coll = torch.zeros(B, dtype=torch.bool, device=trajs.device)
+        for task_id, task in self.task.tasks.items():
+            seg = trajs[:, task_id * H:(task_id + 1) * H].clone()
+            seg[..., :2] -= self.transforms[task_id]  # to the tile's local frame
+            interp = interpolate_traj_via_points(seg, num_interpolation=5)
+            margin = getattr(task.robot, 'radius', None) or 0.0
+            coll |= task.compute_collision(interp, margin=margin).bool().any(dim=-1)
+            pos = task.robot.get_position(seg)
+            coll |= ~((pos >= task.robot.q_min) & (pos <= task.robot.q_max)).all(dim=-1).all(dim=-1)
+        prev_free = set(out.trajs_final_free_idxs.tolist())
+        free = [i for i in range(B) if i in prev_free and not coll[i]]
+        out.num_removed_after_smoothing = len(prev_free) - len(free)
+        out.trajs_final_free_idxs = torch.tensor(free, dtype=torch.long, device=trajs.device)
+        out.trajs_final_free = trajs[out.trajs_final_free_idxs] if free else None
+        out.fraction_free_trajs = len(free) / B
+        out.success_free_trajs = 1 if free else 0
+        if not free:
+            out.idx_best_traj, out.traj_final_free_best = None, None
+        elif out.idx_best_traj is None or int(out.idx_best_traj) not in free:
+            # Same rule as before among the survivors would need the cost terms; take the shortest surviving path.
+            lengths = torch.linalg.norm(trajs[free, 1:, :2] - trajs[free, :-1, :2], dim=-1).sum(-1)
+            out.idx_best_traj = free[int(lengths.argmin())]
+            out.traj_final_free_best = trajs[out.idx_best_traj]
 
     def split_cost_constraints_to_tasks(self, cost_constraints_l: List[CostConstraint]):
         """
