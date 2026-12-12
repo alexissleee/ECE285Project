@@ -30,6 +30,13 @@ model and a modified re-planning step for MMD-PP. The original README is kept in
 Against the same-budget fresh re-plans: 38 problems won, 19 lost (exact sign test, p = 0.016); the gain grows with
 the number of robots. Re-plan candidates that are valid: 1.0% → 2.6%.
 
+Example (Highways, 18 robots, same problem and sampling seed): the same-budget fresh re-plans end with robots
+colliding, while failure-guided refinement repairs the stuck robot's near-miss and solves the problem.
+
+|  ![Fresh re-plans](media/failure/highways18_fresh_replans_collision.gif)  |  ![Ours](media/failure/highways18_ours_success.gif)  |
+|:---------------------------------------:|:---------------------------------------------:|
+|        MMD-PP + fresh re-plans: collision        |        Failure-guided refinement (ours): success        |
+
 <p align="center">
   <img src="media/failure/fig_v2_success.png" width="49%" alt="Success rate by method and number of robots">
   <img src="media/failure/fig_v2_paired.png" width="49%" alt="Problems won and lost against each baseline">
