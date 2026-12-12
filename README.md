@@ -1,3 +1,72 @@
+# Failure-Informed MMD-PP
+
+An ECE 285 (Fall 2026) course project built on top of
+[MMD: Multi-Robot Motion Planning with Diffusion Models](https://github.com/yoraish/mmd) (Shaoul et al., ICLR 2025).
+**All of MMD's code, models and data are the work of the original authors**; this fork adds a failure diffusion
+model and a modified re-planning step for MMD-PP. The original README is kept in full below.
+
+## What this project adds
+
+- **The success model is left untouched.** MMD's pretrained diffusion model is used as is.
+- **A separate failure diffusion model.** It is trained on candidate trajectories that MMD-PP generated and that
+  collide with higher-priority robots, and it is conditioned on those robots' trajectories (relative-position
+  encoder). It is warm-started from the success model with zero-initialized context layers.
+- **Failure-informed guidance.** At each denoising step the success prediction is pushed away from what the
+  higher-priority robots add to the failure prediction (contrastive negative guidance), with an adaptive
+  strength λ = α(1 − cos(ε_s, ε_f)) as in AFIL (Zheng et al., 2026).
+- **Failure-guided refinement of re-plans.** Published MMD-PP fails a problem as soon as a robot has no valid
+  candidate. Here, the robot re-plans up to 3 times instead: re-plans 1 and 3 refine its best near-miss (noise it
+  to diffusion step 10 of 25 and denoise again, steered by the failure model), and re-plan 2 samples a fresh batch.
+  A robot's first attempt is identical to MMD-PP.
+
+## Results (Highways map, 400 new problems, same problems for every method)
+
+| Method | 15 robots | 18 robots | All |
+|---|---|---|---|
+| MMD-PP as published (no re-plans) | 58.5% | 32.5% | 45.5% |
+| MMD-PP + fresh re-plans (same extra budget) | 80.5% | 52.0% | 66.2% |
+| **Failure-guided refinement (ours)** | **84.0%** | **58.0%** | **71.0%** |
+
+Against the same-budget fresh re-plans: 38 problems won, 19 lost (exact sign test, p = 0.016); the gain grows with
+the number of robots. Re-plan candidates that are valid: 1.0% → 2.6%. Applying failure guidance to the first batch
+instead (version 1) did not change success, because MMD-PP already discards candidates that collide with
+higher-priority robots.
+
+## Running the failure-informed pipeline
+
+Set up the environment and download MMD's data and models as described below, then:
+
+```bash
+cd scripts/failure
+# 1. Collect failure data with baseline MMD-PP (writes data_failures/).
+python collect_failure_data.py --num_trials 400
+# 2. Train the failure model (writes data_trained_models/EnvHighways2D-RobotPlanarDisk-FailureRel/).
+python train_failure_model.py --model_id EnvHighways2D-RobotPlanarDisk --encoder rel --ctx_dropout 0.2 --suffix=-FailureRel --steps 12000
+# 3. Evaluate: published MMD-PP, MMD-PP + fresh re-plans, and ours, on the same problems.
+python evaluate_failure_guidance.py --instance EnvHighways2DRobotPlanarDiskRandom --num_agents 15 18 \
+    --num_trials 200 --seed 3100 --max_replans 0 --scales --alphas
+python evaluate_failure_guidance.py --instance EnvHighways2DRobotPlanarDiskRandom --num_agents 15 18 \
+    --num_trials 200 --seed 3100 --max_replans 3 --replan_mode fresh --scales --alphas
+python evaluate_failure_guidance.py --instance EnvHighways2DRobotPlanarDiskRandom --num_agents 15 18 \
+    --num_trials 200 --seed 3100 --max_replans 3 --replan_mode alternate --refine_t 10 --guide_replans_only \
+    --contrastive --failure_suffix=-FailureRel --scales --alphas 8 --no_baseline
+# 4. Tables and figures (set the run folders in RUNS / CONFIRM at the top of the script).
+python make_v2_report.py
+```
+
+Results are written to `results_failure/`. Failure data, trained failure models and results are not committed.
+
+Main files added or changed:
+- `mmd/models/diffusion_models/failure_guidance.py`: interaction encoders, failure U-Net, guided sampling.
+- `mmd/planners/multi_agent/prioritized_planning.py`: re-plan loop, near-miss refinement (`replan_mode`).
+- `mmd/common/failure_data.py` and `scripts/failure/`: data collection, training, evaluation, figures.
+- An additional experiment with a "blocking" failure model (`build_blocking_dataset.py`, `score_blocking.py`,
+  `train_failure_model.py --data blocking`) did not work and is kept for reference.
+
+---
+
+# Original MMD README
+
 # [Multi-Robot Motion Planning with Diffusion Models](https://multi-robot-diffusion.github.io)
 
 Welcome to our repository implementing MMD, as presented in:
