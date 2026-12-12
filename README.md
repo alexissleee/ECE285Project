@@ -28,9 +28,26 @@ model and a modified re-planning step for MMD-PP. The original README is kept in
 | **Failure-guided refinement (ours)** | **84.0%** | **58.0%** | **71.0%** |
 
 Against the same-budget fresh re-plans: 38 problems won, 19 lost (exact sign test, p = 0.016); the gain grows with
-the number of robots. Re-plan candidates that are valid: 1.0% → 2.6%. Applying failure guidance to the first batch
-instead (version 1) did not change success, because MMD-PP already discards candidates that collide with
-higher-priority robots.
+the number of robots. Re-plan candidates that are valid: 1.0% → 2.6%.
+
+<p align="center">
+  <img src="media/failure/fig_v2_success.png" width="49%" alt="Success rate by method and number of robots">
+  <img src="media/failure/fig_v2_paired.png" width="49%" alt="Problems won and lost against each baseline">
+</p>
+
+### What did not work (version 1)
+
+Applying failure guidance to every first-pass sample did not change success at any robot count (left), and did not
+consistently reduce collisions with higher-priority robots (right). MMD-PP already discards candidates that collide
+with higher-priority robots, and the failure model barely used its context: the validation loss with and without
+the higher-priority trajectories differs by at most 0.81% (bottom).
+
+<p align="center">
+  <img src="media/failure/fig_scaling.png" width="90%" alt="Version 1: success and colliding candidates vs number of robots">
+</p>
+<p align="center">
+  <img src="media/failure/fig_training_gap.png" width="60%" alt="Version 1: how much the failure model uses the higher-priority trajectories">
+</p>
 
 ## Running the failure-informed pipeline
 
