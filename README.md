@@ -42,6 +42,13 @@ colliding, while failure-guided refinement repairs the stuck robot's near-miss a
 |:---------------------------------------:|:---------------------------------------------:|
 |        MMD-PP + fresh re-plans: collision        |        Failure-guided refinement (ours): success        |
 
+The collision is brief: at time step 14 of 64, two robots overlap near the top middle of the map (red circle).
+With failure-guided refinement, the gray robot takes a path further up and the two never touch.
+
+<p align="center">
+  <img src="media/failure/highways18_collision_frame.png" width="90%" alt="Frame at time step 14: two robots overlap with fresh re-plans, no overlap with ours">
+</p>
+
 <p align="center">
   <img src="media/failure/fig_v2_success.png" width="49%" alt="Success rate by method and number of robots">
   <img src="media/failure/fig_v2_paired.png" width="49%" alt="Problems won and lost against each baseline">
